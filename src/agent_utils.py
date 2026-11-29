@@ -1,16 +1,44 @@
-"""Reusable MongoDB tools for the fictional NovaMart learning project."""
+"""Reusable DynamoDB tools for the fictional NovaMart learning project."""
 from __future__ import annotations
 
 import logging
-from pymongo.errors import PyMongoError
+from decimal import Decimal
+from typing import Any
+
+import boto3
+from botocore.exceptions import BotoCoreError, ClientError
+from boto3.dynamodb.conditions import Attr
 from strands import tool
 
-try:
-    from . import mongodb_store
-except ImportError:
-    import mongodb_store
+import config
 
 log = logging.getLogger(__name__)
+
+_dynamodb = boto3.resource("dynamodb", region_name=config.AWS_REGION)
+_orders = _dynamodb.Table(config.ORDERS_TABLE)
+_customers = _dynamodb.Table(config.CUSTOMERS_TABLE)
+_workflows = _dynamodb.Table(config.WORKFLOW_STATE_TABLE)
+
+
+def _safe(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return int(value) if value % 1 == 0 else float(value)
+    if isinstance(value, dict):
+        return {k: _safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_safe(v) for v in value]
+    return value
+
+
+def _get(table: Any, key: str, value: str) -> dict | None:
+    if not value or not value.strip():
+        return None
+    result = table.get_item(
+        Key={key: value.strip()},
+        ConsistentRead=True,
+    )
+    item = result.get("Item")
+    return _safe(item) if item else None
 
 
 def _failure(operation: str, exc: Exception) -> dict:
@@ -18,27 +46,19 @@ def _failure(operation: str, exc: Exception) -> dict:
     return {
         "ok": False,
         "error": "data_access_failed",
-        "message": "Could not access the requested record. Check MongoDB configuration and connectivity.",
+        "message": "Could not access the requested record. Check AWS resources and permissions.",
     }
-
-
-def _order(order_id: str) -> dict | None:
-    return mongodb_store.get_order(order_id.strip()) if order_id and order_id.strip() else None
-
-
-def _customer(customer_id: str) -> dict | None:
-    return mongodb_store.get_customer(customer_id.strip()) if customer_id and customer_id.strip() else None
 
 
 @tool
 def check_order_status(order_id: str) -> dict:
     """Look up an order by ID and return its status and details."""
     try:
-        item = _order(order_id)
-        if not item:
+        order = _get(_orders, "order_id", order_id)
+        if not order:
             return {"ok": True, "found": False, "order_id": order_id}
-        return {"ok": True, "found": True, "order": item}
-    except (PyMongoError, RuntimeError, ValueError, AttributeError) as exc:
+        return {"ok": True, "found": True, "order": order}
+    except (ClientError, BotoCoreError, ValueError) as exc:
         return _failure("check_order_status", exc)
 
 
@@ -46,31 +66,45 @@ def check_order_status(order_id: str) -> dict:
 def get_customer_tier(customer_id: str) -> dict:
     """Look up a customer's membership tier by customer ID."""
     try:
-        item = _customer(customer_id)
-        if not item:
+        customer = _get(_customers, "customer_id", customer_id)
+        if not customer:
             return {"ok": True, "found": False, "customer_id": customer_id}
         return {
-            "ok": True, "found": True,
+            "ok": True,
+            "found": True,
             "customer_id": customer_id,
-            "tier": item.get("tier", "Unknown"),
+            "tier": customer.get("tier", "Unknown"),
         }
-    except (PyMongoError, RuntimeError, ValueError, AttributeError) as exc:
+    except (ClientError, BotoCoreError, ValueError) as exc:
         return _failure("get_customer_tier", exc)
 
 
 @tool
 def list_customer_orders(customer_id: str) -> dict:
-    """List all orders for a customer."""
+    """List all orders for a customer; scans the small demo table."""
     try:
         if not customer_id or not customer_id.strip():
             return {"ok": False, "error": "customer_id_required"}
-        cid = customer_id.strip()
-        orders = mongodb_store.list_customer_orders(cid)
-        return {
-            "ok": True, "customer_id": cid,
-            "count": len(orders), "orders": orders,
+
+        orders = []
+        args = {
+            "FilterExpression": Attr("customer_id").eq(customer_id.strip())
         }
-    except (PyMongoError, RuntimeError, ValueError, AttributeError) as exc:
+        while True:
+            response = _orders.scan(**args)
+            orders.extend(_safe(response.get("Items", [])))
+            if "LastEvaluatedKey" not in response:
+                break
+            args["ExclusiveStartKey"] = response["LastEvaluatedKey"]
+
+        orders.sort(key=lambda item: str(item.get("order_id", "")))
+        return {
+            "ok": True,
+            "customer_id": customer_id.strip(),
+            "count": len(orders),
+            "orders": orders,
+        }
+    except (ClientError, BotoCoreError, ValueError) as exc:
         return _failure("list_customer_orders", exc)
 
 
@@ -78,15 +112,19 @@ def list_customer_orders(customer_id: str) -> dict:
 def get_inventory_context(order_id: str) -> dict:
     """Retrieve an order and its associated customer record."""
     try:
-        item = _order(order_id)
-        if not item:
+        order = _get(_orders, "order_id", order_id)
+        if not order:
             return {"ok": True, "found": False, "order_id": order_id}
-        cid = str(item.get("customer_id", ""))
+
+        customer_id = str(order.get("customer_id", ""))
+        customer = _get(_customers, "customer_id", customer_id) if customer_id else None
         return {
-            "ok": True, "found": True, "order": item,
-            "customer": _customer(cid) if cid else None,
+            "ok": True,
+            "found": True,
+            "order": order,
+            "customer": customer,
         }
-    except (PyMongoError, RuntimeError, ValueError, AttributeError) as exc:
+    except (ClientError, BotoCoreError, ValueError) as exc:
         return _failure("get_inventory_context", exc)
 
 
@@ -97,15 +135,15 @@ def initiate_refund(
 ) -> dict:
     """Check refund eligibility; this tool does not issue an actual refund."""
     try:
-        item = _order(order_id)
-        if not item:
+        order = _get(_orders, "order_id", order_id)
+        if not order:
             return {
                 "ok": True, "eligible": False, "order_id": order_id,
                 "reason": "Order not found.", "refund_issued": False,
             }
 
-        cid = str(item.get("customer_id", ""))
-        customer = _customer(cid) if cid else None
+        customer_id = str(order.get("customer_id", ""))
+        customer = _get(_customers, "customer_id", customer_id) if customer_id else None
         if not customer:
             return {
                 "ok": True, "eligible": False, "order_id": order_id,
@@ -114,16 +152,12 @@ def initiate_refund(
 
         tier = str(customer.get("tier", "Standard")).strip().lower()
         limit_days = 60 if tier == "premium" else 30
-
         try:
-            days = int(item.get("days_since_delivery", 0))
+            days = int(order.get("days_since_delivery", 0))
         except (TypeError, ValueError):
-            return {
-                "ok": False, "error": "invalid_delivery_age",
-                "refund_issued": False,
-            }
+            return {"ok": False, "error": "invalid_delivery_age", "refund_issued": False}
 
-        delivered = str(item.get("status", "")).lower() == "delivered"
+        delivered = str(order.get("status", "")).lower() == "delivered"
         eligible = delivered and 0 <= days <= limit_days
 
         if not delivered:
@@ -136,14 +170,19 @@ def initiate_refund(
             decision = f"Within the {limit_days}-day {tier.title()} return window."
 
         return {
-            "ok": True, "order_id": order_id, "customer_id": cid,
+            "ok": True,
+            "order_id": order_id,
+            "customer_id": customer_id,
             "customer_tier": customer.get("tier", "Unknown"),
-            "days_since_delivery": days, "return_window_days": limit_days,
-            "eligible": eligible, "reason": decision,
-            "customer_reason": reason, "refund_issued": False,
+            "days_since_delivery": days,
+            "return_window_days": limit_days,
+            "eligible": eligible,
+            "reason": decision,
+            "customer_reason": reason,
+            "refund_issued": False,
             "next_step": "Support must review and process any approved refund.",
         }
-    except (PyMongoError, RuntimeError, ValueError, AttributeError) as exc:
+    except (ClientError, BotoCoreError, ValueError) as exc:
         return _failure("initiate_refund", exc)
 
 
@@ -151,11 +190,13 @@ def initiate_refund(
 def get_full_workflow_context(session_id: str) -> dict:
     """Retrieve saved workflow state for a conversation session."""
     try:
-        workflow = mongodb_store.get_workflow(session_id)
+        workflow = _get(_workflows, "session_id", session_id)
         if not workflow:
-            return {"ok": True, "found": False, "session_id": session_id}
+            return {
+                "ok": True, "found": False, "session_id": session_id,
+            }
         return {"ok": True, "found": True, "workflow": workflow}
-    except (PyMongoError, RuntimeError, ValueError, AttributeError) as exc:
+    except (ClientError, BotoCoreError, ValueError) as exc:
         return _failure("get_full_workflow_context", exc)
 
 

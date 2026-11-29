@@ -1,6 +1,7 @@
 """Seed fictional NovaMart orders and customers into DynamoDB."""
 import boto3
 from botocore.exceptions import ClientError
+from decimal import Decimal
 import config
 
 dynamodb = boto3.resource("dynamodb", region_name=config.AWS_REGION)
@@ -25,7 +26,7 @@ ORDERS = [
         "order_id": "ORD-1001",
         "customer_id": "CUST-1001",
         "item": "Wireless Headphones",
-        "price": 120.00,
+        "price": Decimal("120.00"),
         "currency": "USD",
         "status": "Delivered",
         "days_since_delivery": 12,
@@ -35,7 +36,7 @@ ORDERS = [
         "order_id": "ORD-1002",
         "customer_id": "CUST-1002",
         "item": "Laptop Stand",
-        "price": 45.00,
+        "price": Decimal("45.00"),
         "currency": "USD",
         "status": "Delivered",
         "days_since_delivery": 40,
@@ -45,7 +46,7 @@ ORDERS = [
         "order_id": "ORD-1003",
         "customer_id": "CUST-1001",
         "item": "USB-C Hub",
-        "price": 65.00,
+        "price": Decimal("65.00"),
         "currency": "USD",
         "status": "Shipped",
         "days_since_delivery": 0,
