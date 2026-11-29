@@ -20,6 +20,8 @@ AGENTCORE_RUNTIME_ARN = os.getenv("AGENTCORE_RUNTIME_ARN", "")
 AGENTCORE_ROLE_ARN = os.getenv("AGENTCORE_ROLE_ARN", "")
 GUARDRAIL_ID = os.getenv("GUARDRAIL_ID", "")
 GUARDRAIL_VERSION = os.getenv("GUARDRAIL_VERSION", "")
+GUARDRAIL_NAME = os.getenv("GUARDRAIL_NAME", "novamart-guardrail")
+MEMORY_NAME = os.getenv("MEMORY_NAME", "novamart-memory")
 
 BEDROCK_MODEL_ID = os.getenv(
     "BEDROCK_MODEL_ID",
